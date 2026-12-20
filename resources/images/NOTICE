@@ -1,0 +1,5 @@
+The Review up, down, and checkmark icons come from Pebble's stock artwork:
+https://github.com/pebble-dev/iconography/tree/master/pebbleos
+They have been recolored black for the demo's light background. The shapes
+are unchanged. See PEBBLE-ICON-LICENSE.txt for the terms of these three assets;
+it is not a license for the demo itself.

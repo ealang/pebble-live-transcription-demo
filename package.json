@@ -1,0 +1,70 @@
+{
+  "name": "transcription-streaming-demo",
+  "author": "deltaloop",
+  "version": "1.0.0",
+  "keywords": [
+    "pebble-app"
+  ],
+  "private": true,
+  "dependencies": {
+    "@rebble/clay": "^1.0.8"
+  },
+  "pebble": {
+    "displayName": "Transcription Streaming Demo",
+    "uuid": "c3980732-4796-4b38-b444-b29119fbb92e",
+    "sdkVersion": "3",
+    "targetPlatforms": [
+      "emery",
+      "flint",
+      "gabbro"
+    ],
+    "watchapp": {
+      "watchface": false
+    },
+    "messageKeys": [
+      "LIVE_VOICE_CMD",
+      "LIVE_VOICE_SESSION",
+      "LIVE_VOICE_TEXT",
+      "LIVE_VOICE_HINT",
+      "LIVE_VOICE_ERROR",
+      "LIVE_VOICE_READY",
+      "OPENAI_KEY",
+      "OPENAI_MODEL",
+      "LIVE_VOICE_FINAL_INDEX",
+      "LIVE_VOICE_FINAL_COUNT",
+      "LIVE_VOICE_FINAL_BYTES"
+    ],
+    "resources": {
+      "media": [
+        {
+          "type": "bitmap",
+          "name": "IMAGE_MENU_ICON",
+          "file": "images/menu_icon.png",
+          "menuIcon": true
+        },
+        {
+          "type": "bitmap",
+          "name": "ICON_CHECK",
+          "file": "images/icon_check.png"
+        },
+        {
+          "type": "bitmap",
+          "name": "ICON_UP",
+          "file": "images/icon_up.png"
+        },
+        {
+          "type": "bitmap",
+          "name": "ICON_DOWN",
+          "file": "images/icon_down.png"
+        }
+      ]
+    },
+    "enableMultiJS": true,
+    "capabilities": [
+      "configurable"
+    ],
+    "usesPermissions": [
+      "WatchMicrophone"
+    ]
+  }
+}

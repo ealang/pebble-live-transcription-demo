@@ -1,0 +1,120 @@
+#include <pebble.h>
+#include "review.h"
+
+#define REVIEW_HEIGHT 30000
+#define ROUND_INSET 8
+
+static Window *s_review_window;
+static ScrollLayer *s_review_scroll;
+static TextLayer *s_review_layer;
+static ActionBarLayer *s_review_bar;
+static GBitmap *s_icon_up, *s_icon_down, *s_icon_check;
+static char *s_text;
+static void (*s_again)(void);
+
+static void prv_review_arrows(ScrollLayer *scroll, void *context) {
+  int16_t y = scroll_layer_get_content_offset(scroll).y;
+  int16_t height = layer_get_frame(scroll_layer_get_layer(scroll)).size.h;
+  int16_t content = scroll_layer_get_content_size(scroll).h;
+  action_bar_layer_set_icon(s_review_bar, BUTTON_ID_UP, y < 0 ? s_icon_up : NULL);
+  action_bar_layer_set_icon(s_review_bar, BUTTON_ID_DOWN, y + content > height ? s_icon_down : NULL);
+}
+
+static void prv_update_review(void) {
+  if (!s_review_layer) {
+    return;
+  }
+  text_layer_set_text(s_review_layer, s_text ? s_text : "Not enough memory to review.");
+  Layer *layer = text_layer_get_layer(s_review_layer);
+  GRect frame = layer_get_frame(layer);
+  int16_t width = frame.size.w;
+  text_layer_set_size(s_review_layer, GSize(width, REVIEW_HEIGHT));
+  GSize used = text_layer_get_content_size(s_review_layer);
+  // Leave room for descenders in the text layer, but stop scrolling at
+  // the last page containing text, not an extra page of bottom padding.
+  text_layer_set_size(s_review_layer, GSize(width, used.h + 8));
+  GSize viewport = layer_get_frame(scroll_layer_get_layer(s_review_scroll)).size;
+  int pages = (frame.origin.y + used.h + viewport.h - 1) / viewport.h;
+  scroll_layer_set_content_size(s_review_scroll, GSize(viewport.w, pages * viewport.h));
+  prv_review_arrows(s_review_scroll, NULL);
+}
+
+static TextLayer *prv_create_text(GRect frame) {
+  TextLayer *text = text_layer_create(frame);
+  text_layer_set_font(text,
+      fonts_get_system_font(PBL_IF_BW_ELSE(FONT_KEY_GOTHIC_18_BOLD, FONT_KEY_GOTHIC_24_BOLD)));
+  text_layer_set_background_color(text, GColorClear);
+  text_layer_set_text_alignment(text, PBL_IF_ROUND_ELSE(GTextAlignmentCenter, GTextAlignmentLeft));
+  return text;
+}
+
+static void prv_review_exit(ClickRecognizerRef recognizer, void *context) {
+  window_stack_pop_all(false);
+}
+
+static void prv_review_record_again(ClickRecognizerRef recognizer, void *context) {
+  window_stack_pop(false);
+  s_again();
+}
+
+static void prv_review_click_config(void *context) {
+  window_single_click_subscribe(BUTTON_ID_SELECT, prv_review_exit);
+  window_single_click_subscribe(BUTTON_ID_BACK, prv_review_record_again);
+}
+
+static void prv_review_load(Window *window) {
+  Layer *root = window_get_root_layer(window);
+  GRect bounds = layer_get_bounds(root);
+  s_review_scroll = scroll_layer_create(bounds);
+  layer_add_child(root, scroll_layer_get_layer(s_review_scroll));
+  s_icon_up = gbitmap_create_with_resource(RESOURCE_ID_ICON_UP);
+  s_icon_down = gbitmap_create_with_resource(RESOURCE_ID_ICON_DOWN);
+  s_icon_check = gbitmap_create_with_resource(RESOURCE_ID_ICON_CHECK);
+  s_review_bar = action_bar_layer_create();
+  action_bar_layer_set_background_color(s_review_bar, GColorClear);
+  action_bar_layer_set_icon(s_review_bar, BUTTON_ID_SELECT, s_icon_check);
+  action_bar_layer_add_to_window(s_review_bar, window);
+  scroll_layer_set_callbacks(s_review_scroll, (ScrollLayerCallbacks){
+    .click_config_provider = prv_review_click_config,
+    .content_offset_changed_handler = prv_review_arrows,
+  });
+  scroll_layer_set_click_config_onto_window(s_review_scroll, window);
+
+  s_review_layer = prv_create_text(GRect(5, 2, bounds.size.w - 5 - ACTION_BAR_WIDTH, bounds.size.h));
+  scroll_layer_add_child(s_review_scroll, text_layer_get_layer(s_review_layer));
+  text_layer_set_overflow_mode(s_review_layer, GTextOverflowModeWordWrap);
+  // Pair page-sized scrolling with page-aware wrapping so complete lines
+  // move together instead of being clipped between pages.
+  scroll_layer_set_paging(s_review_scroll, true);
+  text_layer_enable_screen_text_flow_and_paging(s_review_layer, PBL_IF_ROUND_ELSE(ROUND_INSET, 0));
+  prv_update_review();
+}
+
+static void prv_review_unload(Window *window) {
+  text_layer_destroy(s_review_layer);
+  scroll_layer_destroy(s_review_scroll);
+  action_bar_layer_destroy(s_review_bar);
+  gbitmap_destroy(s_icon_up);
+  gbitmap_destroy(s_icon_down);
+  gbitmap_destroy(s_icon_check);
+  s_review_layer = NULL;
+}
+
+void review_show(const char *text, void (*again)(void)) {
+  s_again = again;
+  s_text = malloc(strlen(text) + 1);
+  if (s_text) memcpy(s_text, text, strlen(text) + 1);
+  s_review_window = window_create();
+  if (!s_review_window) return;
+  window_set_window_handlers(s_review_window, (WindowHandlers){
+    .load = prv_review_load, .unload = prv_review_unload,
+  });
+  window_stack_push(s_review_window, true);
+}
+
+void review_destroy(void) {
+  if (s_review_window) window_destroy(s_review_window);
+  s_review_window = NULL;
+  free(s_text);
+  s_text = NULL;
+}

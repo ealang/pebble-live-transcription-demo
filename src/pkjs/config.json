@@ -1,0 +1,52 @@
+[
+  {
+    "type": "heading",
+    "defaultValue": "Transcription Streaming Demo",
+    "size": 3
+  },
+  {
+    "type": "text",
+    "defaultValue": "The watch streams its microphone to this phone, which passes it to OpenAI's realtime transcription and shows the text on the watch as it arrives. It needs your own OpenAI API key, which is kept on this phone only and sent nowhere but OpenAI."
+  },
+  {
+    "type": "section",
+    "items": [
+      {
+        "type": "input",
+        "messageKey": "OPENAI_KEY",
+        "label": "OpenAI API key",
+        "defaultValue": "",
+        "attributes": {
+          "type": "password",
+          "autocomplete": "off",
+          "placeholder": "not set"
+        }
+      },
+      {
+        "type": "input",
+        "messageKey": "OPENAI_MODEL",
+        "label": "Transcription model",
+        "description": "Leave blank for the default.",
+        "defaultValue": "",
+        "attributes": {
+          "placeholder": "gpt-live-transcribe",
+          "autocapitalize": "off",
+          "autocorrect": "off"
+        }
+      },
+      {
+        "type": "button",
+        "id": "FORGET_KEY",
+        "defaultValue": "Forget the key"
+      }
+    ]
+  },
+  {
+    "type": "text",
+    "defaultValue": "The first time, the Pebble app also has to allow this app to use the watch microphone and to reach api.openai.com. The watch says which one it is waiting for."
+  },
+  {
+    "type": "submit",
+    "defaultValue": "Save"
+  }
+]
