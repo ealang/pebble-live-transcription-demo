@@ -1,5 +1,5 @@
-// Shared OpenAI Realtime transport. The host encodes the watch messages and
-// decides what to do after the watch has accepted the final transcript.
+// One ordered provider stream per recording, even across microphone interruptions.
+// Completion is a delimiter, never a second copy of the transcript.
 var SECRET_URL = 'https://api.openai.com/v1/realtime/client_secrets';
 var SOCKET_URL = 'wss://api.openai.com/v1/realtime?intent=transcription';
 var OPENAI_RATE = 24000;
@@ -65,20 +65,21 @@ function resample(s, bytes) {
 }
 
 function create(options) {
-  var current = null, ready = null;
-  var chunkBytes = options.chunkBytes || 180;
+  var current = null, micOpen = false;
+  var chunkBytes = 180;
   function newRun() {
     return {
       id: null, socket: null, live: false, active: false, ended: false,
       stopping: false, committed: false, sentAudio: false, failed: false,
-      commitId: null, earlyFinal: null, completed: false,
+      commitId: null, earlyId: null, completed: false,
+      streams: 0, expected: 0, waiting: false,
       sampleRate: 16000, position: 0, last: 0, backlog: [], backlogSize: 0,
       delta: '', deltaTimer: null, timer: null, permissionTimer: null, permissionTries: 0
     };
   }
 
-  function emit(s, name, text, index, bytes) {
-    if (s === current && s.id !== null) options.emit(s.id, name, text, index, bytes);
+  function emit(s, name, text) {
+    if (s === current && s.id !== null) options.emit(s.id, name, text);
   }
 
   function close(s) {
@@ -103,7 +104,7 @@ function create(options) {
 
   function flushDeltas(s) {
     s.deltaTimer = null;
-    if (s !== current || s.stopping || s.failed) return;
+    if (s !== current || s.failed) return;
     while (s.delta) {
       var part = fit(s.delta, chunkBytes).text;
       emit(s, 'delta', part);
@@ -111,24 +112,12 @@ function create(options) {
     }
   }
 
-  function complete(s, text) {
-    var final = (text || '').trim();
-    if (options.maxChars) {
-      final = final.slice(0, options.maxChars).replace(/[\uD800-\uDBFF]$/, '');
-    }
-    var size = fit(final, 16383);
-    if (size.text !== final) return fail(s, 'Final transcript is too long');
+  function complete(s) {
     s.completed = true;
-    if (options.keepFinal !== false) ready = {id: s.id, text: final};
-    s.earlyFinal = null;
+    clearTimeout(s.deltaTimer);
+    flushDeltas(s);
     close(s);
-    var rest = final, count = 0;
-    while (rest) {
-      var part = fit(rest, chunkBytes).text;
-      emit(s, 'final_chunk', part, count++, size.bytes);
-      rest = rest.slice(part.length);
-    }
-    emit(s, 'final_done', null, count);
+    emit(s, 'finished');
   }
 
   function addAudio(s, bytes) {
@@ -139,7 +128,8 @@ function create(options) {
 
   function commitIfReady(s) {
     // STOP may arrive on either side of audiostreamstop. Do not commit early.
-    if (s !== current || s.failed || s.committed || !s.stopping || !s.ended || !s.live) return;
+    if (s !== current || s.failed || s.committed || !s.stopping || !s.live) return;
+    if (!s.ended || s.streams < s.expected) return;
     if (!s.sentAudio) return fail(s, 'No microphone audio reached the phone');
     s.committed = true;
     s.socket.send(JSON.stringify({type: 'input_audio_buffer.commit'}));
@@ -147,7 +137,7 @@ function create(options) {
 
   function permissionDenied(s) {
     if (s !== current || s.failed) return;
-    if (!options.retryPermission || ++s.permissionTries > 150) {
+    if (++s.permissionTries > 150) {
       fail(s, 'Allow network access in the Pebble app');
       return;
     }
@@ -189,15 +179,15 @@ function create(options) {
         s.backlog = [];
         s.backlogSize = 0;
         commitIfReady(s);
-      } else if (type === 'conversation.item.input_audio_transcription.delta' && !s.stopping && event.delta) {
+      } else if (type === 'conversation.item.input_audio_transcription.delta' && event.delta) {
         s.delta += event.delta;
         if (!s.deltaTimer) s.deltaTimer = setTimeout(function() { flushDeltas(s); }, 100);
       } else if (type === 'input_audio_buffer.committed' && s.committed && event.item_id) {
         s.commitId = event.item_id;
-        if (s.earlyFinal && s.earlyFinal.item_id === s.commitId) complete(s, s.earlyFinal.transcript);
+        if (s.earlyId === s.commitId) complete(s);
       } else if (type === 'conversation.item.input_audio_transcription.completed' && s.committed && event.item_id) {
-        if (s.commitId === event.item_id) complete(s, event.transcript);
-        else if (!s.commitId) s.earlyFinal = event;
+        if (s.commitId === event.item_id) complete(s);
+        else if (!s.commitId) s.earlyId = event.item_id;
       } else if (type === 'error' || type === 'conversation.item.input_audio_transcription.failed') {
         fail(s, 'OpenAI could not transcribe this recording');
       }
@@ -233,50 +223,46 @@ function create(options) {
     }));
   }
 
-  function begin(id) {
+  function begin(id, restart) {
     if (current && current.id === id) return;
-    if (!current || current.id !== null) {
+    // An ordinary START may arrive after audio. A restart after cancellation
+    // must never adopt samples from the old microphone.
+    if (restart || !current || current.id !== null) {
       if (current) close(current);
       current = newRun();
     }
-    current.id = id;
-    if (current.failed) emit(current, 'error', current.error);
-    else connect(current);
+    var s = current;
+    s.id = id;
+    s.waiting = restart && micOpen;
+    if (s.failed) return emit(s, 'error', s.error);
+    connect(s);
+    if (restart && !s.waiting && !s.failed) emit(s, 'armed');
   }
 
-  function stop(id) {
+  function stop(id, streams) {
     var s = current;
     if (!s || s.id !== id || s.failed || s.stopping) return;
     s.stopping = true;
-    s.timer = setTimeout(function() { fail(s, s.ended ?
-      'No final transcript from OpenAI' : 'The microphone stream did not finish'); }, FINISH_MS);
+    // The stop of an interrupted segment isn't the end of a later resume.
+    s.expected = streams || 0;
+    s.timer = setTimeout(function() { fail(s, s.ended && s.streams >= s.expected ?
+      'No completion from OpenAI' : 'The microphone stream did not finish'); }, FINISH_MS);
     commitIfReady(s);
   }
 
   function cancel(id) {
-    if (ready && ready.id === id) ready = null;
     if (!current || current.id !== id) return;
     close(current);
     current = null;
   }
 
-  function takeFinal(id) {
-    if (!ready || ready.id !== id) return null;
-    var text = ready.text;
-    cancel(id);
-    return text;
-  }
-
   function init() {
     Pebble.addEventListener('audiostreamstart', function(e) {
-      if (!current) current = newRun();
-      // A new stream can arrive before the watch's begin command, including
-      // immediately after a completed or failed run.
-      if (current.failed || current.completed) {
-        close(current);
-        current = newRun();
-      }
-      if (current.stopping && current.ended) return;
+      micOpen = true;
+      // The next recording may race the ACK for the previous end marker.
+      if (!current || current.completed) current = newRun();
+      if (current.failed || current.waiting || current.committed) return;
+      current.streams++;
       current.active = true;
       current.ended = false;
       current.sampleRate = (e && e.sampleRate) || 16000;
@@ -292,14 +278,26 @@ function create(options) {
       if (s.backlogSize > BACKLOG_LIMIT) fail(s, 'OpenAI took too long to start');
     });
     Pebble.addEventListener('audiostreamstop', function() {
+      micOpen = false;
       if (!current) return;
+      if (current.waiting) {
+        current.waiting = false;
+        emit(current, 'armed');
+        return;
+      }
+      if (current.id === null) {
+        // Don't carry an entire unrelated stream into a future invocation.
+        close(current);
+        current = null;
+        return;
+      }
       current.active = false;
       current.ended = true;
       commitIfReady(current);
     });
   }
 
-  return {init: init, begin: begin, stop: stop, cancel: cancel, takeFinal: takeFinal};
+  return {init: init, begin: begin, stop: stop, cancel: cancel};
 }
 
 module.exports = {create: create};

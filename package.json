@@ -30,9 +30,10 @@
       "LIVE_VOICE_READY",
       "OPENAI_KEY",
       "OPENAI_MODEL",
-      "LIVE_VOICE_FINAL_INDEX",
-      "LIVE_VOICE_FINAL_COUNT",
-      "LIVE_VOICE_FINAL_BYTES"
+      "LIVE_VOICE_INDEX",
+      "LIVE_VOICE_COUNT",
+      "LIVE_VOICE_ARMED",
+      "LIVE_VOICE_STREAMS"
     ],
     "resources": {
       "media": [

@@ -3,14 +3,15 @@
 
 #define MAX_SESSION_MS (10 * 60 * 1000)
 #define FINISH_MS 24000
-#define MAX_BYTES 16383
+#define HANDOFF_MS 10000
 #define CMD_START 1
 #define CMD_STOP 2
 #define CMD_CANCEL 3
+#define CMD_RESTART 4
 
 static enum { Off, Standalone, Shared } s_mode;
 static enum { Idle, Recording, Finishing } s_state;
-static VoiceDone s_done;
+static VoiceHandler s_handler;
 static void *s_context;
 static int32_t s_session;
 static AppTimer *s_deadline, *s_retry, *s_mic_retry;
@@ -19,8 +20,8 @@ static unsigned s_refusals;
 static time_t s_mic_started;
 static char s_phone_hint[120];
 
-static char *s_final;
-static size_t s_expected, s_used, s_chunks;
+static int32_t s_chunks, s_streams;
+static bool s_restart, s_waiting;
 
 static void prv_cancel_timer(AppTimer **timer) {
   if (*timer) app_timer_cancel(*timer);
@@ -50,6 +51,7 @@ static void prv_send(void *context) {
   }
   dict_write_int32(iter, MESSAGE_KEY_LIVE_VOICE_CMD, s_pending);
   dict_write_int32(iter, MESSAGE_KEY_LIVE_VOICE_SESSION, s_session);
+  if (s_pending == CMD_STOP) dict_write_int32(iter, MESSAGE_KEY_LIVE_VOICE_STREAMS, s_streams);
   s_sending = app_message_outbox_send() == APP_MSG_OK;
   if (!s_sending) prv_retry();
 }
@@ -73,7 +75,8 @@ static bool prv_delivery(DictionaryIterator *iter, bool ok) {
       prv_retry();
       return true;
     }
-    s_pending = s_pending == CMD_START && s_state == Finishing ? CMD_STOP : 0;
+    bool starting = s_pending == CMD_START || s_pending == CMD_RESTART;
+    s_pending = starting && s_state == Finishing ? CMD_STOP : 0;
   }
   prv_send(NULL);
   return true;
@@ -93,22 +96,20 @@ static void prv_stop_mic(void) {
   s_mic_requested = false;
 }
 
-static void prv_finish(VoiceStatus status, const char *error) {
+static void prv_finish(VoiceEvent event, const char *error) {
   if (s_state == Idle) return;
   s_state = Idle;
   prv_cancel_timer(&s_deadline);
   prv_stop_mic();
-  prv_command(status == VoiceSuccess ? 0 : CMD_CANCEL);
+  // A new START can supersede a queued CANCEL. Only this path needs a
+  // handoff before opening the mic; the ordinary path stays parallel.
+  s_restart = event != VoiceFinished;
+  prv_command(s_restart ? CMD_CANCEL : 0);
   voice_window_close();
 
-  // Detach before the callback: the host can start another recording there.
-  char *final = s_final;
-  s_final = NULL;
-  s_expected = s_used = s_chunks = 0;
-  VoiceDone done = s_done;
-  s_done = NULL;
-  if (done) done(status, status == VoiceSuccess ? (final ? final : "") : error, s_context);
-  free(final);
+  VoiceHandler handler = s_handler;
+  s_handler = NULL;
+  if (handler) handler(event, error, s_context);
 }
 
 static void prv_error(const char *why) {
@@ -121,8 +122,8 @@ void voice_cancel(void) {
 
 static void prv_timeout(void *context) {
   s_deadline = NULL;
-  if (s_state == Recording) voice_stop();
-  else prv_error("No final transcript received.");
+  if (s_state == Finishing) prv_error("Transcription timed out.");
+  else prv_error(s_waiting ? "Recorder restart timed out." : "Recording time limit reached.");
 }
 
 void voice_stop(void) {
@@ -136,7 +137,7 @@ void voice_stop(void) {
     prv_error("Could not wait for the transcript.");
     return;
   }
-  if (s_pending != CMD_START) prv_command(CMD_STOP);
+  if (s_pending != CMD_START && s_pending != CMD_RESTART) prv_command(CMD_STOP);
 }
 
 // A refusal can mean either that JS is starting or permission is missing.
@@ -153,6 +154,7 @@ static void prv_mic_later(void) {
 }
 
 static void prv_mic_started(void *context) {
+  s_streams++;
   s_mic_started = time(NULL);
   voice_window_hint(s_phone_hint);
 }
@@ -182,63 +184,38 @@ static void prv_mic_try(void *context) {
   }
 }
 
-bool voice_record(VoiceDone done, void *context) {
-  if (s_mode == Off || s_state != Idle || !done) return false;
+bool voice_record(VoiceHandler handler, void *context) {
+  if (s_mode == Off || s_state != Idle || !handler) return false;
   s_state = Recording;
   s_session++;
-  s_done = done;
+  s_handler = handler;
+  s_chunks = s_streams = 0;
+  s_waiting = s_restart;
   s_context = context;
   s_refusals = 0;
   s_mic_started = 0;
   s_phone_hint[0] = '\0';
 
+  int32_t session = s_session;
+  handler(VoiceStarted, NULL, context);
+  if (s_session != session || s_state != Recording) return true;
   WatchInfoVersion v = watch_info_get_firmware_version();
   if (v.major < 4 || (v.major == 4 && (v.minor < 44 || (v.minor == 44 && v.patch < 3)))) {
     prv_error("This needs watch firmware 4.44.3 or newer.");
   } else if (!voice_window_open()) {
     prv_error("Could not open recorder.");
-  } else if (!(s_deadline = app_timer_register(MAX_SESSION_MS, prv_timeout, NULL))) {
+  } else if (!(s_deadline = app_timer_register(s_waiting ? HANDOFF_MS : MAX_SESSION_MS, prv_timeout, NULL))) {
     prv_error("Could not start recording timer.");
   } else {
-    prv_command(CMD_START);
-    prv_mic_try(NULL);
+    prv_command(s_waiting ? CMD_RESTART : CMD_START);
+    if (!s_waiting) prv_mic_try(NULL);
   }
   return true;
 }
 
-// The first final chunk declares the exact UTF-8 size. A missing chunk,
-// count mismatch, or short delivery can never turn the preview into a result.
-static void prv_chunk(size_t index, const char *text, size_t total) {
-  if (index < s_chunks) return;  // ACK lost, phone retried.
-  if (index != s_chunks || !text || !*text) {
-    prv_error("Final transcript incomplete.");
-    return;
-  }
-  if (!index) {
-    if (!total || total > MAX_BYTES) {
-      prv_error("Invalid final transcript length.");
-      return;
-    }
-    s_final = malloc(total + 1);
-    if (!s_final) {
-      prv_error("Not enough memory for transcript.");
-      return;
-    }
-    s_expected = total;
-  }
-  size_t n = strlen(text);
-  if (n > s_expected - s_used) {
-    prv_error("Final transcript size mismatch.");
-    return;
-  }
-  memcpy(s_final + s_used, text, n + 1);
-  s_used += n;
-  s_chunks++;
-}
-
 bool voice_inbox(DictionaryIterator *iter) {
   if (dict_find(iter, MESSAGE_KEY_LIVE_VOICE_READY)) {
-    if (s_state == Recording) prv_command(CMD_START);
+    if (s_state == Recording) prv_command(s_waiting ? CMD_RESTART : CMD_START);
     else if (s_state == Finishing && !s_pending) prv_command(CMD_STOP);
     return true;
   }
@@ -249,24 +226,32 @@ bool voice_inbox(DictionaryIterator *iter) {
   Tuple *error = dict_find(iter, MESSAGE_KEY_LIVE_VOICE_ERROR);
   Tuple *hint = dict_find(iter, MESSAGE_KEY_LIVE_VOICE_HINT);
   Tuple *text = dict_find(iter, MESSAGE_KEY_LIVE_VOICE_TEXT);
-  Tuple *index = dict_find(iter, MESSAGE_KEY_LIVE_VOICE_FINAL_INDEX);
-  Tuple *count = dict_find(iter, MESSAGE_KEY_LIVE_VOICE_FINAL_COUNT);
+  Tuple *index = dict_find(iter, MESSAGE_KEY_LIVE_VOICE_INDEX);
+  Tuple *count = dict_find(iter, MESSAGE_KEY_LIVE_VOICE_COUNT);
   if (error) {
     prv_error(error->value->cstring);
-  } else if (s_state == Finishing && count) {
-    if ((size_t)count->value->int32 != s_chunks || s_used != s_expected) {
-      prv_error("Final transcript incomplete.");
-    } else {
-      prv_finish(VoiceSuccess, NULL);
+  } else if (dict_find(iter, MESSAGE_KEY_LIVE_VOICE_ARMED)) {
+    if (s_waiting && s_state == Recording) {
+      s_waiting = false;
+      prv_cancel_timer(&s_deadline);
+      s_deadline = app_timer_register(MAX_SESSION_MS, prv_timeout, NULL);
+      if (s_deadline) prv_mic_try(NULL);
+      else prv_error("Could not start recording timer.");
     }
-  } else if (s_state == Finishing && index) {
-    Tuple *bytes = dict_find(iter, MESSAGE_KEY_LIVE_VOICE_FINAL_BYTES);
-    prv_chunk(index->value->int32, text ? text->value->cstring : NULL, bytes ? bytes->value->int32 : 0);
+  } else if (s_state == Finishing && count) {
+    if (count->value->int32 != s_chunks) prv_error("Missing transcript text.");
+    else prv_finish(VoiceFinished, NULL);
+  } else if (text) {
+    // A retry after a lost ACK must not duplicate words. A gap is an error.
+    if (!index || index->value->int32 > s_chunks) prv_error("Missing transcript text.");
+    else if (index->value->int32 == s_chunks) {
+      s_chunks++;
+      if (s_state == Recording) voice_window_append(text->value->cstring);
+      s_handler(VoiceText, text->value->cstring, s_context);
+    }
   } else if (s_state == Recording && hint) {
     snprintf(s_phone_hint, sizeof(s_phone_hint), "%s", hint->value->cstring);
     prv_hint();
-  } else if (s_state == Recording && text && !index) {
-    voice_window_append(text->value->cstring);
   }
   return true;
 }
@@ -297,7 +282,7 @@ bool voice_init(void) {
 }
 
 void voice_deinit(void) {
-  s_done = NULL;
+  s_handler = NULL;
   voice_cancel();
   prv_cancel_timer(&s_retry);
   s_pending = 0;

@@ -13,18 +13,23 @@ The app doesn’t save a recording or transcript to disk or send it to anyone el
 - Open the app to start recording. The live screen stays blank until there
   are words to show, unless setup needs your attention.
 - The live preview shows one screen of text. When it fills, it drops about a
-  third of the preview from the beginning and adds `...`. Only a 1 KiB preview buffer is kept on the watch while talking.
+  third of the preview from the beginning and adds `...`. The window has a
+  1 KiB preview buffer. The demo
+  separately saves the words for review.
 - **Select** stops the microphone immediately. You don't have to wait for
   the last word to appear. The live preview stays visible while the phone
-  finishes sending the audio and waits for OpenAI's final transcript.
-  Review opens automatically with the final text. **Back** cancels while
+  drains the microphone and forwards the last incremental words.
+  Review opens automatically with the accumulated text. **Back** cancels while
   recording or waiting; the demo never sends a message.
 - In review, **Up / Down** page through the transcript wherever an arrow is
   shown. **Select** (checkmark) exits; **Back** starts a fresh recording.
 
-Recording stops automatically at ten minutes. The final result is limited to
-16,383 UTF-8 bytes plus a terminator; longer results return an error. The screen uses the
-firmware’s unobstructed rectangle while recording; it does not try to draw
+A ten-minute safety timeout reports an error rather than an intentional finish.
+The demo stores up to 16,383 UTF-8 bytes for review, then reports overflow
+rather than displaying a partial review. This is not a limit on the recorder.
+
+The screen uses the firmware’s unobstructed rectangle while recording; it
+does not try to draw
 around the mic icon. Round displays use Pebble’s built-in curved text layout.
 
 ## First-time setup
@@ -63,44 +68,51 @@ network and OpenAI:
 
     node --test
 
+To exercise the watch protocol and retries on a development machine with a C
+compiler (no SDK required for this test):
+
+    cc -Itest/watch test/watch/events.c -o /tmp/voice-test && /tmp/voice-test
+
 ## Reusing live dictation
 
-The recorder is independent of the demo's review window. The app supplies
-a callback, not a window, microphone session, transcript buffer or timer.
-See [main.c](src/c/main.c) for the complete demo host.
+The recording window displays one rolling preview. It never allocates a
+transcript. Either host can listen to the same logical events. Collect text
+on the watch, on the phone, or nowhere. See [main.c](src/c/main.c) and the
+demo-only [review.c](src/c/review.c) for a watch-side example.
+
+| Watch event | JS event | Meaning |
+| --- | --- | --- |
+| VoiceStarted | started | Clear any previous draft. |
+| VoiceText | text | Append this UTF-8 fragment exactly, including whitespace. |
+| VoiceFinished | finished | Intentional finish after the last fragment. Zero fragments is valid. |
+| VoiceCancelled | cancelled | Discard the draft. |
+| VoiceError | error | Discard the draft. Text explains the failure. |
+
+The handler signature has changed since the original result-only API.
 
 ```c
 #include "voice.h"
 
-static void done(VoiceStatus status, const char *text, void *context) {
-  if (status == VoiceSuccess) {
-    // Use text here, or copy it if you need it later.
+static void on_voice(VoiceEvent event, const char *text, void *context) {
+  if (event == VoiceText) {
+    // Consume or copy this fragment before returning.
   }
 }
 
 int main(void) {
   if (!voice_init()) return 1;
-  voice_record(done, NULL);
+  voice_record(on_voice, NULL);
   app_event_loop();
   voice_deinit();
 }
 ```
 
-Call `voice_record(done, context)` on the UI thread, e.g. in a button handler.
-It pushes a recording window above the current window and returns immediately.
-It returns false if not initialized, busy, or given no callback. Otherwise
-the window closes before one callback (possibly immediate for setup errors).
-Shutdown with `voice_deinit()` suppresses any pending callback.
-
-| Status | Borrowed `text`, valid only during the callback |
-| --- | --- |
-| `VoiceSuccess` | Complete UTF-8 transcript, possibly an empty string |
-| `VoiceCancelled` | NULL |
-| `VoiceError` | Error explanation, never a partial transcript |
-
-Select and Back are built in. `voice_stop()` and `voice_cancel()` do the same
-things programmatically. Review, sending, or saving are up to the caller.
-[review.c](src/c/review.c) copies the result to keep it while scrolling.
+Call `voice_record(handler, context)` on the UI thread. It returns false without
+events if busy, not initialized, or missing a handler. Otherwise Started is
+synchronous, and the recording window closes before the terminal callback.
+Text is borrowed for the callback only. `voice_stop()` and `voice_cancel()`
+act like Select and Back. App shutdown with `voice_deinit()` suppresses further
+watch callbacks.
 
 ### One-time setup
 
@@ -117,8 +129,13 @@ things programmatically. Review, sending, or saving are up to the caller.
 
 ```js
 require('./voice').init({
-  key: function() { return localStorage.getItem('my_openai_key'); }
-  // Optional: also supply a model() getter.
+  key: function() { return localStorage.getItem('my_openai_key'); },
+  // Optional: supply a model() getter or observe the stream here.
+  onEvent: function(kind, text, sessionId) {
+    if (kind === 'text') {
+      // Consume a fragment on the phone. No second transcript transfer.
+    }
+  }
 });
 ```
 
@@ -150,13 +167,30 @@ changes, call `voice_layout()` in `did_change`; otherwise each preview update
 also remeasures the available area. The phone module listens only for voice
 commands. A host JS listener should ignore packets with `LIVE_VOICE_CMD`.
 
-### What happens on Select
+### Ordering and delivery
 
-Audio uses the dedicated microphone stream, not AppMessage. The live text
-is only a preview. Select freezes it, stops the mic, and waits for the phone
-to finish draining the audio. The phone matches the final transcription to
-the committed audio item. The first final chunk reports the full UTF-8 byte
-length, so the watch allocates once. It checks chunk order, count and byte
-length before reporting success. An empty result needs no allocation.
-Missing chunks, timeout or allocation failure return an error. Session IDs
-isolate late replies from a previous recording.
+- Normal starts open the microphone and send START in parallel. Use the
+  recorder as the only microphone user in your app: the system doesn't give
+  audio events a recording ID. The phone may buffer the beginning of a live
+  stream before START, but discards a completed unclaimed stream.
+- After a cancellation or error, the next invocation waits for a short phone
+  handoff before starting its mic. This retires the old recording even if
+  its CANCEL was stuck in a shared outbox. The handoff times out after 10 s.
+- A notification stops the physical mic, not the logical recording. The
+  recorder retries after focus returns, using the same ordered OpenAI stream.
+  No additional Started event or intermediate Finished is exposed.
+- Select freezes the preview but not the callbacks. STOP and the microphone
+  end event may arrive in either order. The phone drains the audio and
+  flushes text through the matching OpenAI completion, ignoring any rewritten
+  transcript. Only incremental text is delivered; this cannot recover words
+  present solely in a provider's replacement transcript.
+- Each text packet has an index. The phone retries failed sends up to six
+  attempts, without repeating JS callbacks. The watch ignores duplicates
+  and checks for gaps and a matching end count. There is no full-text replay.
+  The phone reports finished after the end marker is acknowledged.
+
+This is not a distributed transaction. A lost connection, local error, late
+cancellation or lost acknowledgment can produce different terminal outcomes
+on the two sides. A transport ACK does not prove the watch accepted a result.
+Before wiring the JS callback to an irreversible action, decide how to handle
+those cases. This demo only reviews text locally.

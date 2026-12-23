@@ -10,6 +10,8 @@ static TextLayer *s_review_layer;
 static ActionBarLayer *s_review_bar;
 static GBitmap *s_icon_up, *s_icon_down, *s_icon_check;
 static char *s_text;
+static size_t s_used, s_capacity;
+static char s_error[128];
 static void (*s_again)(void);
 
 static void prv_review_arrows(ScrollLayer *scroll, void *context) {
@@ -24,7 +26,7 @@ static void prv_update_review(void) {
   if (!s_review_layer) {
     return;
   }
-  text_layer_set_text(s_review_layer, s_text ? s_text : "Not enough memory to review.");
+  text_layer_set_text(s_review_layer, s_error[0] ? s_error : (s_text ? s_text : "(no speech heard)"));
   Layer *layer = text_layer_get_layer(s_review_layer);
   GRect frame = layer_get_frame(layer);
   int16_t width = frame.size.w;
@@ -100,10 +102,31 @@ static void prv_review_unload(Window *window) {
   s_review_layer = NULL;
 }
 
-void review_show(const char *text, void (*again)(void)) {
+void review_append(const char *text) {
+  if (s_error[0]) return;
+  size_t n = strlen(text);
+  size_t needed = s_used + n + 1;
+  if (needed > 16384) {
+    snprintf(s_error, sizeof(s_error), "Too much text to review.");
+    return;
+  }
+  if (needed > s_capacity) {
+    size_t capacity = (needed + 1023) & ~(size_t)1023;
+    char *next = realloc(s_text, capacity);
+    if (!next) {
+      snprintf(s_error, sizeof(s_error), "Not enough memory to review.");
+      return;
+    }
+    s_text = next;
+    s_capacity = capacity;
+  }
+  memcpy(s_text + s_used, text, n + 1);
+  s_used += n;
+}
+
+void review_show(const char *error, void (*again)(void)) {
   s_again = again;
-  s_text = malloc(strlen(text) + 1);
-  if (s_text) memcpy(s_text, text, strlen(text) + 1);
+  if (error) snprintf(s_error, sizeof(s_error), "%s", error);
   s_review_window = window_create();
   if (!s_review_window) return;
   window_set_window_handlers(s_review_window, (WindowHandlers){
@@ -117,4 +140,6 @@ void review_destroy(void) {
   s_review_window = NULL;
   free(s_text);
   s_text = NULL;
+  s_used = s_capacity = 0;
+  s_error[0] = 0;
 }

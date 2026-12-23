@@ -45,7 +45,10 @@ function setup(t, options) {
   };
   var file = path.join(__dirname, '../src/pkjs/voice.js');
   delete require.cache[require.resolve(file)];
-  require(file).init(options.voice);
+  world.events = [];
+  require(file).init(Object.assign({onEvent: function(kind, text, id) {
+    world.events.push([kind, text, id]);
+  }}, options.voice));
   world.fire = function(name, e) { world.listeners[name](e); };
   world.cmd = function(cmd, id) { world.fire('appmessage', {payload: {LIVE_VOICE_CMD: cmd, LIVE_VOICE_SESSION: id}}); };
   world.tick = function(ms) { t.mock.timers.tick(ms); };
@@ -86,7 +89,7 @@ function drain(w, socket, id) {
   assert.equal(socket.closed, false);
 }
 
-test('stop drains trailing audio, waits for the committed item, and replaces live text', function(t) {
+test('stop drains trailing audio, waits for the committed item, and ignores the replacement transcript', function(t) {
   var w = setup(t);
   w.fire('audiostreamstart', {sampleRate: 16000});
   w.fire('audiostream', {data: w.pcm(1600)});
@@ -99,15 +102,21 @@ test('stop drains trailing audio, waits for the committed item, and replaces liv
   assert.ok(Math.abs(Buffer.from(socket.out[1].audio, 'base64').length / 2 - 2400) <= 1);
   socket.event(delta('item', 'Live guess'));
   w.tick(110);
-  assert.deepEqual(w.sent[0], {LIVE_VOICE_SESSION: 1, LIVE_VOICE_TEXT: 'Live guess'});
+  assert.deepEqual(w.sent[0], {LIVE_VOICE_SESSION: 1, LIVE_VOICE_TEXT: 'Live guess', LIVE_VOICE_INDEX: 0});
+  socket.event(delta('item', ' plus'));
   drain(w, socket, 1);
   socket.event({type: 'input_audio_buffer.committed', item_id: 'item'});
   socket.event({type: 'conversation.item.input_audio_transcription.completed', item_id: 'stale', transcript: 'ignore me'});
   assert.equal(w.sent.length, 1);
+  socket.event(delta('item', ' the tail'));
   socket.event({type: 'conversation.item.input_audio_transcription.completed', item_id: 'item', transcript: 'Final words including the tail.'});
   assert.deepEqual(w.sent.slice(1), [
-    {LIVE_VOICE_SESSION: 1, LIVE_VOICE_TEXT: 'Final words including the tail.', LIVE_VOICE_FINAL_INDEX: 0, LIVE_VOICE_FINAL_BYTES: 31},
-    {LIVE_VOICE_SESSION: 1, LIVE_VOICE_FINAL_COUNT: 1}
+    {LIVE_VOICE_SESSION: 1, LIVE_VOICE_TEXT: ' plus the tail', LIVE_VOICE_INDEX: 1},
+    {LIVE_VOICE_SESSION: 1, LIVE_VOICE_COUNT: 2}
+  ]);
+  assert.deepEqual(w.events, [
+    ['started', undefined, 1], ['text', 'Live guess', 1],
+    ['text', ' plus the tail', 1], ['finished', undefined, 1]
   ]);
   assert.equal(socket.closed, true);
 });
@@ -125,7 +134,7 @@ test('the stop event and even a completion may arrive before their acknowledgeme
   socket.event({type: 'conversation.item.input_audio_transcription.completed', item_id: 'item', transcript: ''});
   assert.equal(w.sent.length, 0);
   socket.event({type: 'input_audio_buffer.committed', item_id: 'item'});
-  assert.deepEqual(w.sent.at(-1), {LIVE_VOICE_SESSION: 3, LIVE_VOICE_FINAL_COUNT: 0});
+  assert.deepEqual(w.sent.at(-1), {LIVE_VOICE_SESSION: 3, LIVE_VOICE_COUNT: 0});
 });
 
 test('missing microphone stop never commits and cannot return a partial transcript', function(t) {
@@ -168,7 +177,7 @@ test('network permission can be granted while the demo is open', function(t) {
   assert.equal(w.sent.at(-1).LIVE_VOICE_HINT, '');
 });
 
-test('final chunks fit UTF-8, are retried, and precede final done', function(t) {
+test('UTF-8 fragments retry without repeating callbacks, followed by the count', function(t) {
   var w = setup(t);
   w.cmd(1, 1);
   w.fire('audiostreamstart', {});
@@ -177,6 +186,7 @@ test('final chunks fit UTF-8, are retried, and precede final done', function(t) 
   drain(w, socket, 1);
   w.ack = false;
   var text = 'café 😀 '.repeat(60).trim();
+  socket.event(delta('i', text));
   socket.event({type: 'input_audio_buffer.committed', item_id: 'i'});
   socket.event({type: 'conversation.item.input_audio_transcription.completed', item_id: 'i', transcript: text});
   assert.equal(w.sent.length, 1);
@@ -186,11 +196,11 @@ test('final chunks fit UTF-8, are retried, and precede final done', function(t) 
   w.pending.ok();
   assert.deepEqual(w.sent[0], w.sent[1]);
   var pieces = w.sent.slice(1, -1);
-  assert.equal(w.sent.at(-1).LIVE_VOICE_FINAL_COUNT, pieces.length);
+  assert.equal(w.sent.at(-1).LIVE_VOICE_COUNT, pieces.length);
   assert.equal(pieces.map(function(p) {return p.LIVE_VOICE_TEXT;}).join(''), text);
   pieces.forEach(function(p, i) {
-    assert.equal(p.LIVE_VOICE_FINAL_INDEX, i);
-    assert.equal(p.LIVE_VOICE_FINAL_BYTES, i ? undefined : Buffer.byteLength(text));
+    assert.equal(p.LIVE_VOICE_INDEX, i);
+    assert.deepEqual(w.events[i + 1], ['text', p.LIVE_VOICE_TEXT, 1]);
     assert.ok(Buffer.byteLength(p.LIVE_VOICE_TEXT) <= 180);
   });
 });
@@ -213,16 +223,112 @@ test('host commands cannot start or stop voice; a host can supply its own settin
   assert.equal(socket.closed, true);
 });
 
-test('oversized final UTF-8 result is rejected, not truncated', function(t) {
+function finish(socket) {
+  socket.event({type: 'input_audio_buffer.committed', item_id: 'i'});
+  socket.event({type: 'conversation.item.input_audio_transcription.completed', item_id: 'i',
+    transcript: 'provider rewrite not used'});
+}
+
+test('notification and resume are invisible; stop cannot commit the previous segment', function(t) {
   var w = setup(t);
-  w.cmd(1, 1);
+  w.cmd(1, 31);
+  w.cmd(1, 31);
   w.fire('audiostreamstart', {});
   var socket = w.goLive();
-  w.fire('audiostream', {data: w.pcm(200)});
-  drain(w, socket, 1);
-  socket.event({type: 'input_audio_buffer.committed', item_id: 'i'});
-  socket.event({type: 'conversation.item.input_audio_transcription.completed',
-    item_id: 'i', transcript: '😀'.repeat(4096)});
+  w.fire('audiostream', {data: w.pcm(1600)});
+  socket.event(delta('i', 'before'));
+  w.fire('audiostreamstop');
+  w.tick(1000);
+  assert.equal(socket.out.at(-1).type, 'input_audio_buffer.append');
+  w.fire('appmessage', {payload: {LIVE_VOICE_SESSION: 31, LIVE_VOICE_CMD: 2, LIVE_VOICE_STREAMS: 2}});
+  assert.equal(socket.out.at(-1).type, 'input_audio_buffer.append');
+  w.fire('audiostreamstart', {});
+  w.fire('audiostream', {data: w.pcm(1600)});
+  w.fire('audiostreamstop');
+  assert.equal(socket.out.at(-1).type, 'input_audio_buffer.commit');
+  socket.event(delta('i', ' after'));
+  finish(socket);
+  assert.deepEqual(w.events, [
+    ['started', undefined, 31], ['text', 'before', 31],
+    ['text', ' after', 31], ['finished', undefined, 31]
+  ]);
+  assert.equal(w.xhrs.length, 1);
+  assert.equal(w.sent.at(-1).LIVE_VOICE_COUNT, 2);
+});
+
+test('restart supersedes a lost cancel, drains the old mic and discards stale retries', function(t) {
+  var w = setup(t);
+  w.cmd(1, 31);
+  w.fire('audiostreamstart', {});
+  var old = w.goLive();
+  w.ack = false;
+  old.event(delta('old', 'old draft'));
+  w.tick(110);
+  w.cmd(4, 32);
+  w.cmd(4, 32);
+  assert.ok(old.closed);
+  w.pending.nack();
+  w.ack = true;
+  var fresh = w.goLive();
+  w.fire('audiostream', {data: w.pcm(160)});
+  old.event(delta('old', 'late'));
+  w.tick(1000);
+  assert.equal(fresh.out.length, 1);
   assert.equal(w.sent.length, 1);
-  assert.match(w.sent[0].LIVE_VOICE_ERROR, /too long/);
+  w.fire('audiostreamstop');
+  assert.deepEqual(w.sent.at(-1), {LIVE_VOICE_SESSION: 32, LIVE_VOICE_ARMED: 1});
+  w.cmd(3, 31);
+  w.fire('audiostreamstart', {});
+  w.fire('audiostream', {data: w.pcm(1600)});
+  drain(w, fresh, 32);
+  fresh.event(delta('i', 'fresh'));
+  finish(fresh);
+  assert.deepEqual(w.events.map(e => e[0]), ['started', 'text', 'cancelled', 'started', 'text', 'finished']);
+  assert.deepEqual(w.events.at(-2), ['text', 'fresh', 32]);
+  assert.equal(w.sent.at(-1).LIVE_VOICE_COUNT, 1);
+});
+
+test('completed unclaimed mic input is not attached to a later invocation', function(t) {
+  var w = setup(t);
+  w.fire('audiostreamstart', {});
+  w.fire('audiostream', {data: w.pcm(1600)});
+  w.fire('audiostreamstop');
+  w.cmd(1, 12);
+  assert.equal(w.goLive().out.length, 1);
+});
+
+test('exhausted retries report an error, not a successful partial result', function(t) {
+  var w = setup(t);
+  w.cmd(1, 9);
+  w.fire('audiostreamstart', {});
+  var socket = w.goLive();
+  w.fire('audiostream', {data: w.pcm(1600)});
+  drain(w, socket, 9);
+  w.ack = false;
+  socket.event(delta('i', 'lost'));
+  finish(socket);
+  for (var i = 0; i < 6; i++) {
+    w.pending.nack();
+    w.tick(400);
+  }
+  assert.ok(w.sent.at(-1).LIVE_VOICE_ERROR);
+  assert.deepEqual(w.events.map(e => e[0]), ['started', 'text', 'error']);
+  assert.ok(!w.sent.some(p => 'LIVE_VOICE_COUNT' in p));
+});
+
+test('Back while draining cancels pending text and completion, even after a failed ACK', function(t) {
+  var w = setup(t);
+  w.cmd(1, 9);
+  w.fire('audiostreamstart', {});
+  var socket = w.goLive();
+  w.fire('audiostream', {data: w.pcm(1600)});
+  drain(w, socket, 9);
+  w.ack = false;
+  socket.event(delta('i', 'pending'));
+  finish(socket);
+  w.pending.nack();
+  w.cmd(3, 9);
+  w.tick(1000);
+  assert.equal(w.sent.length, 1);
+  assert.deepEqual(w.events.map(e => e[0]), ['started', 'text', 'cancelled']);
 });

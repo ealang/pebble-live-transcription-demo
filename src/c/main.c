@@ -3,14 +3,19 @@
 
 static void prv_record(void);
 
-static void prv_done(VoiceStatus status, const char *text, void *context) {
-  if (status == VoiceCancelled) return;
-  review_show(*text ? text : "(no speech heard)", prv_record);
+// Only this demo wants scrollback. A display-only host can ignore VoiceText.
+static void prv_event(VoiceEvent event, const char *text, void *context) {
+  switch (event) {
+    case VoiceStarted: review_destroy(); break;
+    case VoiceText: review_append(text); break;
+    case VoiceFinished: review_show(NULL, prv_record); break;
+    case VoiceCancelled: review_destroy(); break;
+    case VoiceError: review_show(text, prv_record); break;
+  }
 }
 
 static void prv_record(void) {
-  review_destroy();
-  voice_record(prv_done, NULL);
+  voice_record(prv_event, NULL);
 }
 
 int main(void) {
