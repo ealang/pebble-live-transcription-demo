@@ -2,10 +2,11 @@
 
 #include <pebble.h>
 
-typedef enum { VoiceStarted, VoiceText, VoiceFinished, VoiceCancelled, VoiceError } VoiceEvent;
+typedef enum { VoiceDismissOnCompletion, VoiceDismissOnStop } VoiceDismissal;
+typedef enum { VoiceStarted, VoiceText, VoiceCompleted, VoiceCancelled, VoiceError } VoiceEvent;
 
-// One Started, zero or more Text, then Finished, Cancelled or Error.
-// Text is a borrowed UTF-8 fragment (Error: explanation; other events: NULL).
+// One dictation, including any notification pauses. Text is borrowed for the
+// callback only (Text: UTF-8 fragment; Error: explanation; otherwise NULL).
 typedef void (*VoiceHandler)(VoiceEvent event, const char *text, void *context);
 
 // Choose one at startup. Standalone owns AppMessage and unobstructed-area events.
@@ -14,11 +15,13 @@ bool voice_init(void);
 void voice_init_shared(void);
 void voice_deinit(void);  // App shutdown: no callback.
 
-// Returns false without events if not initialized, busy or missing a handler.
-// Started is synchronous. The window closes before the terminal callback.
+// False without events if not initialized, busy or missing a handler.
+// A local failure can precede Started. The terminal callback releases the
+// recorder; closing the window does not. DismissOnStop needs a window below it.
 bool voice_record(VoiceHandler handler, void *context);
+bool voice_record_with_policy(VoiceDismissal policy, VoiceHandler handler, void *context);
 void voice_stop(void);    // Select: stop the mic and drain the last words.
-void voice_cancel(void);  // Back: cancel even while draining.
+bool voice_cancel(void);  // Back: discard and await cleanup. False if already idle.
 
 // Shared mode: forward these events before your own handlers. True means
 // a voice packet, including late packets from earlier recordings.

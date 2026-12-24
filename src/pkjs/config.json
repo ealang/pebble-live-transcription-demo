@@ -43,7 +43,7 @@
   },
   {
     "type": "text",
-    "defaultValue": "The first time, the Pebble app also has to allow this app to use the watch microphone and to reach api.openai.com. The watch says which one it is waiting for."
+    "defaultValue": "The first time, the Pebble app also has to allow this app to use the watch microphone and to reach api.openai.com. After granting access, press Back on the demo’s error screen to try again."
   },
   {
     "type": "submit",

@@ -73,7 +73,6 @@ Pebble.addEventListener('webviewclosed', function(e) {
   } catch (err) {
     localStorage.removeItem('clay-settings');
   }
-  voice.sendReady();
 });
 
 voice.init();

@@ -1,6 +1,9 @@
 #pragma once
 
-// Demo only: build scrollback a fragment at a time, then show it or an error.
+#include <stdbool.h>
+
+// Demo only: put review under the recorder so Select reveals it immediately.
+bool review_open(void (*again)(void));
 void review_append(const char *text);
-void review_show(const char *error, void (*again)(void));
+void review_finish(const char *error);
 void review_destroy(void);

@@ -7,10 +7,9 @@
 #include <time.h>
 
 enum {
-  MESSAGE_KEY_LIVE_VOICE_SESSION, MESSAGE_KEY_LIVE_VOICE_CMD, MESSAGE_KEY_LIVE_VOICE_READY,
-  MESSAGE_KEY_LIVE_VOICE_INDEX, MESSAGE_KEY_LIVE_VOICE_COUNT, MESSAGE_KEY_LIVE_VOICE_TEXT,
-  MESSAGE_KEY_LIVE_VOICE_ERROR, MESSAGE_KEY_LIVE_VOICE_HINT, MESSAGE_KEY_LIVE_VOICE_ARMED,
-  MESSAGE_KEY_LIVE_VOICE_STREAMS, KEYS
+  MESSAGE_KEY_LIVE_VOICE_STREAM, MESSAGE_KEY_LIVE_VOICE_EVENT,
+  MESSAGE_KEY_LIVE_VOICE_INDEX, MESSAGE_KEY_LIVE_VOICE_TEXT,
+  MESSAGE_KEY_LIVE_VOICE_END, KEYS
 };
 typedef union { int32_t int32; const char *cstring; } Value;
 typedef struct { Value *value; } Tuple;
@@ -20,6 +19,10 @@ static Tuple *dict_find(DictionaryIterator *d, int key) {
 }
 static void dict_write_int32(DictionaryIterator *d, int key, int32_t n) {
   d->values[key].int32 = n;
+  d->fields[key].value = &d->values[key];
+}
+static void dict_write_cstring(DictionaryIterator *d, int key, const char *text) {
+  d->values[key].cstring = text;
   d->fields[key].value = &d->values[key];
 }
 typedef enum { APP_MSG_OK, BUSY } AppMessageResult;
@@ -47,7 +50,10 @@ typedef void AppTimer(void *);
 #define app_timer_register(ms, fn, data) (fn)
 #define app_timer_cancel(t) ((void)0)
 typedef enum { MicStreamStartOk, MicStreamStartErrBusy, MicStreamStartErrNotForeground } MicStreamStartResult;
-typedef enum { MicStreamStopReasonFocusLost } MicStreamStopReason;
+typedef enum {
+  MicStreamStopReasonFocusLost, MicStreamStopReasonInterrupted,
+  MicStreamStopReasonPhone, MicStreamStopReasonError
+} MicStreamStopReason;
 typedef struct {
   void (*started)(void *);
   void (*stopped)(MicStreamStopReason, void *);
@@ -60,3 +66,6 @@ static MicStreamStartResult mic_stream_to_phone_start(MicStreamHandlers h, void 
   return MicStreamStartOk;
 }
 #define mic_stream_to_phone_stop() ((void)0)
+
+static bool has_parent = true;
+#define window_stack_get_top_window() (has_parent ? &has_parent : NULL)

@@ -2,7 +2,8 @@
 #include "review.h"
 
 #define REVIEW_HEIGHT 30000
-#define ROUND_INSET 8
+#define REVIEW_FONT_KEY PBL_IF_BW_ELSE(FONT_KEY_GOTHIC_18_BOLD, FONT_KEY_GOTHIC_24_BOLD)
+#define REVIEW_ALIGNMENT PBL_IF_ROUND_ELSE(GTextAlignmentCenter, GTextAlignmentLeft)
 
 static Window *s_review_window;
 static ScrollLayer *s_review_scroll;
@@ -12,6 +13,7 @@ static GBitmap *s_icon_up, *s_icon_down, *s_icon_check;
 static char *s_text;
 static size_t s_used, s_capacity;
 static char s_error[128];
+static bool s_finished;
 static void (*s_again)(void);
 
 static void prv_review_arrows(ScrollLayer *scroll, void *context) {
@@ -22,31 +24,31 @@ static void prv_review_arrows(ScrollLayer *scroll, void *context) {
   action_bar_layer_set_icon(s_review_bar, BUTTON_ID_DOWN, y + content > height ? s_icon_down : NULL);
 }
 
-static void prv_update_review(void) {
-  if (!s_review_layer) {
-    return;
-  }
-  text_layer_set_text(s_review_layer, s_error[0] ? s_error : (s_text ? s_text : "(no speech heard)"));
+static void prv_update_review(Window *window) {
+  if (!s_review_layer) return;
+  const char *empty = s_finished ? "(no speech heard)" : "";
+  const char *text = s_error[0] ? s_error : (s_text ? s_text : empty);
+  text_layer_set_text(s_review_layer, text);
   Layer *layer = text_layer_get_layer(s_review_layer);
   GRect frame = layer_get_frame(layer);
   int16_t width = frame.size.w;
-  text_layer_set_size(s_review_layer, GSize(width, REVIEW_HEIGHT));
-  GSize used = text_layer_get_content_size(s_review_layer);
-  // Leave room for descenders in the text layer, but stop scrolling at
-  // the last page containing text, not an extra page of bottom padding.
-  text_layer_set_size(s_review_layer, GSize(width, used.h + 8));
-  GSize viewport = layer_get_frame(scroll_layer_get_layer(s_review_scroll)).size;
-  int pages = (frame.origin.y + used.h + viewport.h - 1) / viewport.h;
-  scroll_layer_set_content_size(s_review_scroll, GSize(viewport.w, pages * viewport.h));
+  // After a clipped draw, the TextLayer cache can report just the visible
+  // height when completion refreshes unchanged text. Measure independently.
+  GSize used = graphics_text_layout_get_content_size(text, fonts_get_system_font(REVIEW_FONT_KEY),
+      GRect(0, 0, width, REVIEW_HEIGHT), GTextOverflowModeWordWrap, REVIEW_ALIGNMENT);
+  // Scroll to the actual end, with space for descenders and the round bezel.
+  int16_t height = used.h + 8;
+  text_layer_set_size(s_review_layer, GSize(width, height));
+  int16_t viewport_width = layer_get_frame(scroll_layer_get_layer(s_review_scroll)).size.w;
+  scroll_layer_set_content_size(s_review_scroll, GSize(viewport_width, height + 2 * frame.origin.y));
   prv_review_arrows(s_review_scroll, NULL);
 }
 
 static TextLayer *prv_create_text(GRect frame) {
   TextLayer *text = text_layer_create(frame);
-  text_layer_set_font(text,
-      fonts_get_system_font(PBL_IF_BW_ELSE(FONT_KEY_GOTHIC_18_BOLD, FONT_KEY_GOTHIC_24_BOLD)));
+  text_layer_set_font(text, fonts_get_system_font(REVIEW_FONT_KEY));
   text_layer_set_background_color(text, GColorClear);
-  text_layer_set_text_alignment(text, PBL_IF_ROUND_ELSE(GTextAlignmentCenter, GTextAlignmentLeft));
+  text_layer_set_text_alignment(text, REVIEW_ALIGNMENT);
   return text;
 }
 
@@ -55,7 +57,6 @@ static void prv_review_exit(ClickRecognizerRef recognizer, void *context) {
 }
 
 static void prv_review_record_again(ClickRecognizerRef recognizer, void *context) {
-  window_stack_pop(false);
   s_again();
 }
 
@@ -82,14 +83,14 @@ static void prv_review_load(Window *window) {
   });
   scroll_layer_set_click_config_onto_window(s_review_scroll, window);
 
-  s_review_layer = prv_create_text(GRect(5, 2, bounds.size.w - 5 - ACTION_BAR_WIDTH, bounds.size.h));
+  // Keep line breaks fixed as the text moves. Inset the first and last
+  // lines on round screens so both are readable at the scroll limits.
+  int left = PBL_IF_ROUND_ELSE(bounds.size.w / 8, 5);
+  int top = PBL_IF_ROUND_ELSE(bounds.size.h / 6, 2);
+  int width = bounds.size.w - left - ACTION_BAR_WIDTH;
+  s_review_layer = prv_create_text(GRect(left, top, width, bounds.size.h));
   scroll_layer_add_child(s_review_scroll, text_layer_get_layer(s_review_layer));
   text_layer_set_overflow_mode(s_review_layer, GTextOverflowModeWordWrap);
-  // Pair page-sized scrolling with page-aware wrapping so complete lines
-  // move together instead of being clipped between pages.
-  scroll_layer_set_paging(s_review_scroll, true);
-  text_layer_enable_screen_text_flow_and_paging(s_review_layer, PBL_IF_ROUND_ELSE(ROUND_INSET, 0));
-  prv_update_review();
 }
 
 static void prv_review_unload(Window *window) {
@@ -102,19 +103,30 @@ static void prv_review_unload(Window *window) {
   s_review_layer = NULL;
 }
 
+static void prv_refresh(void) {
+  // Don't lay out the entire transcript on each word behind the recorder.
+  if (window_stack_get_top_window() == s_review_window) prv_update_review(s_review_window);
+}
+
+void review_finish(const char *error) {
+  s_finished = true;
+  if (error) snprintf(s_error, sizeof(s_error), "%s", error);
+  prv_refresh();
+}
+
 void review_append(const char *text) {
   if (s_error[0]) return;
   size_t n = strlen(text);
   size_t needed = s_used + n + 1;
   if (needed > 16384) {
-    snprintf(s_error, sizeof(s_error), "Too much text to review.");
+    review_finish("Too much text to review.");
     return;
   }
   if (needed > s_capacity) {
     size_t capacity = (needed + 1023) & ~(size_t)1023;
     char *next = realloc(s_text, capacity);
     if (!next) {
-      snprintf(s_error, sizeof(s_error), "Not enough memory to review.");
+      review_finish("Not enough memory to review.");
       return;
     }
     s_text = next;
@@ -122,21 +134,26 @@ void review_append(const char *text) {
   }
   memcpy(s_text + s_used, text, n + 1);
   s_used += n;
+  prv_refresh();
 }
 
-void review_show(const char *error, void (*again)(void)) {
+bool review_open(void (*again)(void)) {
   s_again = again;
-  if (error) snprintf(s_error, sizeof(s_error), "%s", error);
+  s_finished = false;
   s_review_window = window_create();
-  if (!s_review_window) return;
+  if (!s_review_window) return false;
   window_set_window_handlers(s_review_window, (WindowHandlers){
-    .load = prv_review_load, .unload = prv_review_unload,
+    .load = prv_review_load, .appear = prv_update_review, .unload = prv_review_unload,
   });
-  window_stack_push(s_review_window, true);
+  window_stack_push(s_review_window, false);
+  return true;
 }
 
 void review_destroy(void) {
-  if (s_review_window) window_destroy(s_review_window);
+  if (s_review_window) {
+    window_stack_remove(s_review_window, false);
+    window_destroy(s_review_window);
+  }
   s_review_window = NULL;
   free(s_text);
   s_text = NULL;

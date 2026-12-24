@@ -22,18 +22,13 @@
       "watchface": false
     },
     "messageKeys": [
-      "LIVE_VOICE_CMD",
-      "LIVE_VOICE_SESSION",
+      "LIVE_VOICE_STREAM",
+      "LIVE_VOICE_EVENT",
       "LIVE_VOICE_TEXT",
-      "LIVE_VOICE_HINT",
-      "LIVE_VOICE_ERROR",
-      "LIVE_VOICE_READY",
-      "OPENAI_KEY",
-      "OPENAI_MODEL",
       "LIVE_VOICE_INDEX",
-      "LIVE_VOICE_COUNT",
-      "LIVE_VOICE_ARMED",
-      "LIVE_VOICE_STREAMS"
+      "LIVE_VOICE_END",
+      "OPENAI_KEY",
+      "OPENAI_MODEL"
     ],
     "resources": {
       "media": [

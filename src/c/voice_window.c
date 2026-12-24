@@ -7,8 +7,7 @@
 static Window *s_window;
 static TextLayer *s_live_layer;
 static char s_preview[1024];
-static char s_hint[120];
-static bool s_clipped, s_frozen;
+static bool s_clipped, s_finalizing;
 
 static GRect prv_live_frame(void) {
   Layer *root = window_get_root_layer(s_window);
@@ -44,14 +43,24 @@ static void prv_trim(void) {
 }
 
 void voice_layout(void) {
-  if (!s_live_layer || s_frozen) return;
+  if (!s_live_layer) return;
   Layer *layer = text_layer_get_layer(s_live_layer);
-  GRect frame = prv_live_frame();
+  // Center status text in the same layer. After Select, use the full screen
+  // so the label doesn't move when the system mic banner disappears.
+  GRect frame = s_finalizing ? layer_get_bounds(window_get_root_layer(s_window)) : prv_live_frame();
   layer_set_frame(layer, frame);
-  if (!s_preview[0]) {
-    text_layer_set_text(s_live_layer, s_hint);
+  if (s_finalizing) {
+    text_layer_set_text_alignment(s_live_layer, GTextAlignmentCenter);
+    text_layer_set_text(s_live_layer, "Finalizing...");
+    int height = text_layer_get_content_size(s_live_layer).h;
+    if (height < frame.size.h) {
+      frame.origin.y += (frame.size.h - height) / 2;
+      layer_set_frame(layer, frame);
+    }
     return;
   }
+  if (!s_preview[0]) return;
+  text_layer_set_text_alignment(s_live_layer, PBL_IF_ROUND_ELSE(GTextAlignmentCenter, GTextAlignmentLeft));
 
   // Measure with the same font and circular flow as the final drawing.
   text_layer_set_size(s_live_layer, GSize(frame.size.w, frame.size.h + 48));
@@ -74,13 +83,9 @@ void voice_window_append(const char *delta) {
   voice_layout();
 }
 
-void voice_window_hint(const char *hint) {
-  snprintf(s_hint, sizeof(s_hint), "%s", hint);
+void voice_window_finalizing(void) {
+  s_finalizing = true;
   voice_layout();
-}
-
-void voice_window_freeze(void) {
-  s_frozen = true;
 }
 
 static void prv_select(ClickRecognizerRef recognizer, void *context) {
@@ -102,7 +107,6 @@ static void prv_load(Window *window) {
   text_layer_set_font(s_live_layer,
       fonts_get_system_font(PBL_IF_BW_ELSE(FONT_KEY_GOTHIC_18_BOLD, FONT_KEY_GOTHIC_24_BOLD)));
   text_layer_set_background_color(s_live_layer, GColorClear);
-  text_layer_set_text_alignment(s_live_layer, PBL_IF_ROUND_ELSE(GTextAlignmentCenter, GTextAlignmentLeft));
   layer_add_child(window_get_root_layer(window), text_layer_get_layer(s_live_layer));
 #if defined(PBL_ROUND)
   text_layer_enable_screen_text_flow_and_paging(s_live_layer, ROUND_INSET);
@@ -118,8 +122,8 @@ static void prv_unload(Window *window) {
 bool voice_window_open(void) {
   s_window = window_create();
   if (!s_window) return false;
-  s_clipped = s_frozen = false;
-  s_preview[0] = s_hint[0] = '\0';
+  s_clipped = s_finalizing = false;
+  s_preview[0] = '\0';
   window_set_window_handlers(s_window, (WindowHandlers){.load = prv_load, .unload = prv_unload});
   window_set_click_config_provider(s_window, prv_click_config);
   window_stack_push(s_window, true);
