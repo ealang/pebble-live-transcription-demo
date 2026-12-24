@@ -2,6 +2,8 @@
 
 This drop-in streaming transcription window for Pebble watchapps uses the OpenAI Realtime API.
 
+![Live transcription on Pebble Time 2 as words appear during dictation](docs/live-transcription.gif)
+
 The watch streams audio to PebbleKit JS on the phone, which sends it to OpenAI and returns text over AppMessage.
 Dictation survives notifications.
 
