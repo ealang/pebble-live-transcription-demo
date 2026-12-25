@@ -1,0 +1,15 @@
+{
+  "name": "text-scroller-demo",
+  "version": "1.0.0",
+  "author": "ealang",
+  "private": true,
+  "keywords": ["pebble-app"],
+  "pebble": {
+    "displayName": "Text Scroller",
+    "uuid": "83d59112-d1a3-477d-9b5c-f8539dec226a",
+    "sdkVersion": "3",
+    "targetPlatforms": ["aplite", "basalt", "chalk", "diorite", "emery", "flint", "gabbro"],
+    "watchapp": {"watchface": false},
+    "resources": {"media": []}
+  }
+}
