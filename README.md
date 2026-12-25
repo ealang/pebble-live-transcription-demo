@@ -8,6 +8,4 @@ Additional UI components for Pebble, each with a standalone demo app.
 
 **[long_text_layer](long_text_layer/)** is a high-performance text scroller for long documents.
 
-| Pebble Time 2 | Pebble Round 2 |
-| :---: | :---: |
-| ![Long Text Layer with a vertical scrollbar](long_text_layer/docs/time-2.png) | ![Long Text Layer with a curved scrollbar](long_text_layer/docs/round-2.png) |
+![Long Text Layer on Pebble Time 2 and Pebble Round 2](long_text_layer/docs/comparison.png)
