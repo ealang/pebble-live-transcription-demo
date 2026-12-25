@@ -15,6 +15,8 @@ Copy `voice.{c,h}` and `voice_window.{c,h}` from [src/c](src/c/), plus `voice.js
 - **Watch:** Call `voice_init()` once, `voice_record(handler, context)` per dictation and `voice_deinit()` at shutdown. If you own AppMessage, use `voice_init_shared()` and forward the three callbacks in [voice.h](src/c/voice.h).
 - **Phone:** Call `require('./voice').init({key, model, onEvent})` once. Supply a key getter; the model getter and event handler are optional. All microphone streams from this app count as dictation.
 
+The window uses Gothic Bold at the watch's preferred text size. Override with `voice_set_font(font)` or pass NULL to restore the default.
+
 The watch receives `(event, text, context)`; the phone receives `(kind, text)`.
 
 | Watch | Phone | Action |

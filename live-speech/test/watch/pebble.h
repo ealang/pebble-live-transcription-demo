@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+typedef void *GFont;
 
 enum {
   MESSAGE_KEY_LIVE_VOICE_STREAM, MESSAGE_KEY_LIVE_VOICE_EVENT,

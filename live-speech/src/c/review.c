@@ -1,8 +1,8 @@
 #include <pebble.h>
 #include "review.h"
+#include "voice.h"
 
 #define REVIEW_HEIGHT 30000
-#define REVIEW_FONT_KEY PBL_IF_BW_ELSE(FONT_KEY_GOTHIC_18_BOLD, FONT_KEY_GOTHIC_24_BOLD)
 #define REVIEW_ALIGNMENT PBL_IF_ROUND_ELSE(GTextAlignmentCenter, GTextAlignmentLeft)
 
 static Window *s_review_window;
@@ -34,7 +34,9 @@ static void prv_update_review(Window *window) {
   int16_t width = frame.size.w;
   // After a clipped draw, the TextLayer cache can report just the visible
   // height when completion refreshes unchanged text. Measure independently.
-  GSize used = graphics_text_layout_get_content_size(text, fonts_get_system_font(REVIEW_FONT_KEY),
+  GFont font = voice_get_font();
+  text_layer_set_font(s_review_layer, font);
+  GSize used = graphics_text_layout_get_content_size(text, font,
       GRect(0, 0, width, REVIEW_HEIGHT), GTextOverflowModeWordWrap, REVIEW_ALIGNMENT);
   // Scroll to the actual end, with space for descenders and the round bezel.
   int16_t height = used.h + 8;
@@ -46,7 +48,6 @@ static void prv_update_review(Window *window) {
 
 static TextLayer *prv_create_text(GRect frame) {
   TextLayer *text = text_layer_create(frame);
-  text_layer_set_font(text, fonts_get_system_font(REVIEW_FONT_KEY));
   text_layer_set_background_color(text, GColorClear);
   text_layer_set_text_alignment(text, REVIEW_ALIGNMENT);
   return text;

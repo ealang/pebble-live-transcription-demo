@@ -1,4 +1,4 @@
-#include "long_text_layer.h"
+#include "text_window.h"
 
 static const char s_text[] =
     "Text Scroller\n\n"
@@ -22,17 +22,8 @@ int main(void) {
 #ifdef _PBL_API_EXISTS_app_touch_navigation_enable
   app_touch_navigation_enable(true);
 #endif
-  Window *window = window_create();
-  if (!window) return 1;
-
-  LongTextLayer *reader = long_text_layer_create(
-      window, layer_get_bounds(window_get_root_layer(window)),
-      fonts_get_system_font(FONT_KEY_GOTHIC_18), s_text, 0);
-  if (reader) {
-    window_stack_push(window, false);
-    app_event_loop();
-    long_text_layer_destroy(reader);
-  }
-  window_destroy(window);
+  if (!text_window_open(s_text, NULL, NULL, NULL)) return 1;
+  app_event_loop();
+  text_window_close();
   return 0;
 }

@@ -4,10 +4,29 @@
 #define ROUND_INSET 8
 #define PREFIX "... "
 
+static GFont s_override;
 static Window *s_window;
 static TextLayer *s_live_layer;
 static char s_preview[1024];
 static bool s_clipped, s_finalizing;
+
+GFont voice_get_font(void) {
+  if (s_override) return s_override;
+  switch (preferred_content_size()) {
+    case PreferredContentSizeSmall: return fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
+    case PreferredContentSizeLarge: return fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD);
+    case PreferredContentSizeExtraLarge: return fonts_get_system_font(FONT_KEY_GOTHIC_28_BOLD);
+    default: return fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
+  }
+}
+
+void voice_set_font(GFont font) {
+  s_override = font;
+  if (s_live_layer) {
+    text_layer_set_font(s_live_layer, voice_get_font());
+    voice_layout();
+  }
+}
 
 static GRect prv_live_frame(void) {
   Layer *root = window_get_root_layer(s_window);
@@ -104,8 +123,7 @@ static void prv_click_config(void *context) {
 static void prv_load(Window *window) {
   s_live_layer = text_layer_create(prv_live_frame());
   if (!s_live_layer) return;
-  text_layer_set_font(s_live_layer,
-      fonts_get_system_font(PBL_IF_BW_ELSE(FONT_KEY_GOTHIC_18_BOLD, FONT_KEY_GOTHIC_24_BOLD)));
+  text_layer_set_font(s_live_layer, voice_get_font());
   text_layer_set_background_color(s_live_layer, GColorClear);
   layer_add_child(window_get_root_layer(window), text_layer_get_layer(s_live_layer));
 #if defined(PBL_ROUND)

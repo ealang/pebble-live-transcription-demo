@@ -4,19 +4,20 @@
 
 Run `pebble build` here. Scroll with Up/Down or swipe on a touch screen.
 
-Copy [long_text_layer.c](src/c/long_text_layer.c) and [long_text_layer.h](src/c/long_text_layer.h). [main.c](src/c/main.c) shows setup and teardown.
+## Integration
 
-- `long_text_layer_create` attaches the reader to a window and copies the UTF-8 text. Pass `0` for the default block size.
-- `long_text_layer_append` adds a complete UTF-8 fragment without moving the reader.
-- `long_text_layer_set_font` reflows the text around the current reading position.
-- `long_text_layer_get_scroll_layer` exposes the native scroll offset and callbacks.
-- `long_text_layer_destroy` releases the reader. Recreate it to replace or edit existing text.
+- **Window:** Copy [text_window](src/c/text_window.h) and [long_text_layer](src/c/long_text_layer.h) (both .c and .h). Call `text_window_open(text, font, on_close, context)`. Back or `text_window_close()` cleans up and calls the optional handler once. See [main.c](src/c/main.c).
+- **Layer:** Copy just `long_text_layer.{c,h}`. Pass your window, frame, font, text and `0` (two-line blocks) to `long_text_layer_create`. Use `long_text_layer_get_scroll_layer` for native callbacks or position. Destroy the reader on unload.
 
-The reader stores one text copy and a four-byte entry per block. Limits: 65,535 UTF-8 bytes, 30,000 pixels of height and available heap.
+Both APIs copy UTF-8 text. Use `_append` to add a fragment without scrolling, `_set_text` to replace and return to the top, or `_set_font` to reflow around the current position. A failed update leaves the old text intact.
+
+A NULL font follows the watch's text size (Gothic Bold 14/18/24/28). The position indicator hides one second after scrolling. Enable touch navigation in the host as in [main.c](src/c/main.c).
+
+The reader stores one text copy and a four-byte entry per block. Replacement temporarily needs both copies. Limits: 65,535 UTF-8 bytes, 30,000 pixels of height and available heap.
 
 ## Setup and redraw cost
 
-Time 2 emulator (SDK 4.44), Gothic 18, 190 px column. Both use a native `ScrollLayer`. Times in ms, median of three runs. Setup loads the entire document once; redraw averages 24 evenly spaced positions per run.
+Time 2 emulator (SDK 4.44), Gothic 18, 190 px column, before adding the position indicator. Both use a native `ScrollLayer`. Times in ms, median of three runs. Setup loads the entire document once; redraw averages 24 evenly spaced positions per run.
 
 | Lines | UTF-8 bytes | Setup: single `TextLayer` | Setup: blocks | Redraw: single `TextLayer` | Redraw: blocks |
 | ---: | ---: | ---: | ---: | ---: | ---: |

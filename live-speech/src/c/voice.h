@@ -9,6 +9,10 @@ typedef enum { VoiceStarted, VoiceText, VoiceCompleted, VoiceCancelled, VoiceErr
 // callback only (Text: UTF-8 fragment; Error: explanation; otherwise NULL).
 typedef void (*VoiceHandler)(VoiceEvent event, const char *text, void *context);
 
+// Optional borrowed font override. NULL restores the watch's text size.
+void voice_set_font(GFont font);
+GFont voice_get_font(void);
+
 // Choose one at startup. Standalone owns AppMessage and unobstructed-area events.
 // Shared leaves both services entirely under the host's control.
 bool voice_init(void);

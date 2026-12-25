@@ -9,6 +9,9 @@ typedef struct {
 struct LongTextLayer {
   ScrollLayer *scroll;
   Layer *canvas;
+  Layer *indicator;
+  AppTimer *hide_timer;
+  int last_offset;
   GFont font;
   char *text;
   Block *blocks;
@@ -19,6 +22,15 @@ struct LongTextLayer {
 };
 
 enum { DEFAULT_LINES = 2, MAX_HEIGHT = 30000, DESCENDERS = 8 };
+
+static GFont default_font(void) {
+  switch (preferred_content_size()) {
+    case PreferredContentSizeSmall: return fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
+    case PreferredContentSizeLarge: return fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD);
+    case PreferredContentSizeExtraLarge: return fonts_get_system_font(FONT_KEY_GOTHIC_28_BOLD);
+    default: return fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
+  }
+}
 
 static int measure(LongTextLayer *r, const char *text) {
   return graphics_text_layout_get_content_size(text, r->font,
@@ -118,9 +130,59 @@ static void draw(Layer *canvas, GContext *ctx) {
   }
 }
 
+static void hide_indicator(void *context) {
+  LongTextLayer *r = context;
+  r->hide_timer = NULL;
+  layer_mark_dirty(r->indicator);
+}
+
+// A fixed sibling of the moving content. Observe the painted offset rather
+// than taking over the host's ScrollLayer callbacks or touch handlers.
+static void draw_indicator(Layer *layer, GContext *ctx) {
+  LongTextLayer *r = *(LongTextLayer **)layer_get_data(layer);
+  GRect bounds = layer_get_bounds(layer);
+  int width = bounds.size.w, height = bounds.size.h;
+  int total = scroll_layer_get_content_size(r->scroll).h;
+  int range = total - height;
+  if (range <= 0 || height < 16) return;
+  int y = -scroll_layer_get_content_offset(r->scroll).y;
+  if (y < 0) y = 0;
+  if (y > range) y = range;
+  if (y != r->last_offset) {
+    r->last_offset = y;
+    if (r->hide_timer) app_timer_reschedule(r->hide_timer, 1000);
+    else r->hide_timer = app_timer_register(1000, hide_indicator, r);
+  }
+  if (!r->hide_timer) return;
+
+  int thickness = width >= 200 ? 3 : 2;
+  graphics_context_set_fill_color(ctx, GColorBlack);
+#ifdef PBL_ROUND
+  if (width == height) {
+    // Follow the right edge from two to four o'clock.
+    int track = TRIG_MAX_ANGLE / 6;
+    int thumb = track * height / total;
+    if (thumb < track / 6) thumb = track / 6;
+    int start = TRIG_MAX_ANGLE / 4 - track / 2;
+    GRect arc = GRect(1, 1, width - 2, height - 2);
+    graphics_context_set_fill_color(ctx, GColorLightGray);
+    graphics_fill_radial(ctx, arc, GOvalScaleModeFitCircle, thickness, start, start + track);
+    graphics_context_set_fill_color(ctx, GColorBlack);
+    start += (track - thumb) * y / range;
+    graphics_fill_radial(ctx, arc, GOvalScaleModeFitCircle, thickness, start, start + thumb);
+    return;
+  }
+#endif
+  int track = height - 2;
+  int thumb = track * height / total;
+  if (thumb < 4 * thickness) thumb = 4 * thickness;
+  int top = 1 + (track - thumb) * y / range;
+  graphics_fill_rect(ctx, GRect(width - thickness - 1, top, thickness, thumb), 1, GCornersAll);
+}
+
 LongTextLayer *long_text_layer_create(Window *window, GRect frame, GFont font,
                                       const char *text, uint8_t lines_per_block) {
-  if (!window || !text || !font || frame.size.w < 32 || frame.size.h < 1) return NULL;
+  if (!window || !text || frame.size.w < 32 || frame.size.h < 1) return NULL;
   size_t bytes = strlen(text);
   if (bytes > UINT16_MAX) return NULL;
   LongTextLayer *r = calloc(1, sizeof(*r));
@@ -129,7 +191,7 @@ LongTextLayer *long_text_layer_create(Window *window, GRect frame, GFont font,
   r->inset = PBL_IF_ROUND_ELSE(frame.size.h / 5, 2);
   r->lines = lines_per_block ? lines_per_block : DEFAULT_LINES;
   r->bytes = bytes;
-  r->font = font;
+  r->font = font ? font : default_font();
   r->width = frame.size.w - 2 * x;
   r->text = malloc(bytes + 1);
   if (!r->text) goto fail;
@@ -145,6 +207,12 @@ LongTextLayer *long_text_layer_create(Window *window, GRect frame, GFont font,
   scroll_layer_set_shadow_hidden(r->scroll, true);
   scroll_layer_add_child(r->scroll, r->canvas);
   scroll_layer_set_content_size(r->scroll, GSize(frame.size.w, total));
+  r->indicator = layer_create_with_data(GRect(0, 0, frame.size.w, frame.size.h), sizeof(r));
+  if (!r->indicator) goto fail;
+  r->last_offset = -1;
+  *(LongTextLayer **)layer_get_data(r->indicator) = r;
+  layer_set_update_proc(r->indicator, draw_indicator);
+  layer_add_child(scroll_layer_get_layer(r->scroll), r->indicator);
   scroll_layer_set_click_config_onto_window(r->scroll, window);
   layer_add_child(window_get_root_layer(window), scroll_layer_get_layer(r->scroll));
   return r;
@@ -164,18 +232,9 @@ static void resize(LongTextLayer *r, int total) {
   layer_mark_dirty(r->canvas);
 }
 
-bool long_text_layer_set_font(LongTextLayer *r, GFont font) {
-  if (!r || !font) return false;
-  if (font == r->font) return true;
-  int top = -scroll_layer_get_content_offset(r->scroll).y;
-  int anchor = 0;
-  for (int i = 0; i < r->count && r->blocks[i].top <= top; ++i)
-    anchor = r->blocks[i].offset;
-
-  // Build a replacement index against the same text; don't copy the body
-  // or interrupt an incremental transfer.
-  LongTextLayer next = *r;
-  next.font = font;
+// Index a replacement before releasing the old layout. Font changes
+// borrow the existing text; document replacements supply a fresh copy.
+static bool replace_layout(LongTextLayer *r, LongTextLayer next) {
   next.blocks = NULL;
   next.count = 0;
   int total;
@@ -184,8 +243,41 @@ bool long_text_layer_set_font(LongTextLayer *r, GFont font) {
     return false;
   }
   free(r->blocks);
+  if (next.text != r->text) free(r->text);
   *r = next;
   resize(r, total);
+  return true;
+}
+
+bool long_text_layer_set_text(LongTextLayer *r, const char *text) {
+  if (!r || !text) return false;
+  LongTextLayer next = *r;
+  next.bytes = strlen(text);
+  if (next.bytes > UINT16_MAX) return false;
+  next.text = malloc(next.bytes + 1);
+  if (!next.text) return false;
+  memcpy(next.text, text, next.bytes + 1);
+  next.last_offset = -1;
+  if (!replace_layout(r, next)) {
+    free(next.text);
+    return false;
+  }
+  scroll_layer_set_content_offset(r->scroll, GPointZero, false);
+  return true;
+}
+
+bool long_text_layer_set_font(LongTextLayer *r, GFont font) {
+  if (!r) return false;
+  if (!font) font = default_font();
+  if (font == r->font) return true;
+  int top = -scroll_layer_get_content_offset(r->scroll).y;
+  int anchor = 0;
+  for (int i = 0; i < r->count && r->blocks[i].top <= top; ++i)
+    anchor = r->blocks[i].offset;
+
+  LongTextLayer next = *r;
+  next.font = font;
+  if (!replace_layout(r, next)) return false;
   int y = 0;
   for (int i = 0; i < r->count && r->blocks[i].offset <= anchor; ++i)
     y = r->blocks[i].top - r->inset;
@@ -220,6 +312,8 @@ ScrollLayer *long_text_layer_get_scroll_layer(LongTextLayer *r) {
 
 void long_text_layer_destroy(LongTextLayer *r) {
   if (!r) return;
+  if (r->hide_timer) app_timer_cancel(r->hide_timer);
+  if (r->indicator) layer_destroy(r->indicator);
   if (r->canvas) layer_destroy(r->canvas);
   if (r->scroll) scroll_layer_destroy(r->scroll);
   free(r->blocks);
