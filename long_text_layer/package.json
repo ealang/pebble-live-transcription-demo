@@ -1,11 +1,11 @@
 {
-  "name": "text-scroller-demo",
-  "version": "1.1.0",
+  "name": "long_text_layer",
+  "version": "1.2.0",
   "author": "ealang",
   "private": true,
   "keywords": ["pebble-app"],
   "pebble": {
-    "displayName": "Text Scroller",
+    "displayName": "Long Text Layer",
     "uuid": "83d59112-d1a3-477d-9b5c-f8539dec226a",
     "sdkVersion": "3",
     "targetPlatforms": ["aplite", "basalt", "chalk", "diorite", "emery", "flint", "gabbro"],

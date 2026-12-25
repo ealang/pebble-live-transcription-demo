@@ -1,7 +1,7 @@
-#include "text_window.h"
+#include "long_text_window.h"
 
 static const char s_text[] =
-    "Text Scroller\n\n"
+    "Long Text Layer\n\n"
     "Scroll down with the buttons or swipe on a touch screen. Try a quick flick, "
     "then stop halfway through a paragraph.\n\n"
     "A long document can be slow to scroll if the watch has to lay out every "
@@ -22,8 +22,8 @@ int main(void) {
 #ifdef _PBL_API_EXISTS_app_touch_navigation_enable
   app_touch_navigation_enable(true);
 #endif
-  if (!text_window_open(s_text, NULL, NULL, NULL)) return 1;
+  if (!long_text_window_open(s_text, NULL, NULL, NULL)) return 1;
   app_event_loop();
-  text_window_close();
+  long_text_window_close();
   return 0;
 }

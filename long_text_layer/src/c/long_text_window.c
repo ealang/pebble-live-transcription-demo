@@ -1,13 +1,13 @@
-#include "text_window.h"
+#include "long_text_window.h"
 #include "long_text_layer.h"
 
 static Window *s_window;
 static LongTextLayer *s_reader;
-static TextWindowClosed s_closed;
+static LongTextWindowClosed s_closed;
 static void *s_context;
 
 static void unload(Window *window) {
-  TextWindowClosed closed = s_closed;
+  LongTextWindowClosed closed = s_closed;
   void *context = s_context;
   window_set_click_config_provider(window, NULL);
   long_text_layer_destroy(s_reader);
@@ -19,7 +19,7 @@ static void unload(Window *window) {
   if (closed) closed(context);
 }
 
-bool text_window_open(const char *text, GFont font, TextWindowClosed closed, void *context) {
+bool long_text_window_open(const char *text, GFont font, LongTextWindowClosed closed, void *context) {
   if (s_window || !text) return false;
   Window *window = window_create();
   if (!window) return false;
@@ -37,18 +37,18 @@ bool text_window_open(const char *text, GFont font, TextWindowClosed closed, voi
   return true;
 }
 
-bool text_window_append(const char *fragment) {
+bool long_text_window_append(const char *fragment) {
   return long_text_layer_append(s_reader, fragment);
 }
 
-bool text_window_set_text(const char *text) {
+bool long_text_window_set_text(const char *text) {
   return long_text_layer_set_text(s_reader, text);
 }
 
-bool text_window_set_font(GFont font) {
+bool long_text_window_set_font(GFont font) {
   return long_text_layer_set_font(s_reader, font);
 }
 
-void text_window_close(void) {
+void long_text_window_close(void) {
   if (s_window) window_stack_remove(s_window, false);
 }

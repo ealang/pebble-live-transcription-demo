@@ -1,4 +1,4 @@
-# Text Scroller
+# long_text_layer
 
 `LongTextLayer` indexes wrapped text in two-line blocks and draws only those on screen. Pebble's native `ScrollLayer` handles movement and clipping.
 
@@ -6,7 +6,7 @@ Run `pebble build` here. Scroll with Up/Down or swipe on a touch screen.
 
 ## Integration
 
-- **Window:** Copy [text_window](src/c/text_window.h) and [long_text_layer](src/c/long_text_layer.h) (both .c and .h). Call `text_window_open(text, font, on_close, context)`. Back or `text_window_close()` cleans up and calls the optional handler once. See [main.c](src/c/main.c).
+- **Window:** Copy [long_text_window](src/c/long_text_window.h) and [long_text_layer](src/c/long_text_layer.h) (both .c and .h). Call `long_text_window_open(text, font, on_close, context)`. Back or `long_text_window_close()` cleans up and calls the optional handler once. See [main.c](src/c/main.c).
 - **Layer:** Copy just `long_text_layer.{c,h}`. Pass your window, frame, font, text and `0` (two-line blocks) to `long_text_layer_create`. Use `long_text_layer_get_scroll_layer` for native callbacks or position. Destroy the reader on unload.
 
 Both APIs copy UTF-8 text. Use `_append` to add a fragment without scrolling, `_set_text` to replace and return to the top, or `_set_font` to reflow around the current position. A failed update leaves the old text intact.
